@@ -15,7 +15,10 @@ function megaEnc(plaintext) {
   return enc.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-const ENC = megaEnc(JSON.stringify({ file: "https://cdn.example/enc-master.m3u8" }));
+const ENC = megaEnc(JSON.stringify({
+  file: "https://cdn.example/enc-master.m3u8",
+  tracks: [{ file: "https://subs.example/ja.srt", label: "Japanese", kind: "CAPTIONS", language: "Japanese" }]
+}));
 const calls = [];
 
 function fixtureFetch(url, opts) {
@@ -33,7 +36,7 @@ function fixtureFetch(url, opts) {
     ["ajax/server?get=102", json({ ok: true, result: { url: "https://megaplay.buzz/stream/mal/52991/1/sub" } })],
     ["vidtube.site/stream/mal/52991/1/sub", '<div data-id="9001"></div>'],
     ["vidtube.site/stream/mal/52991/1/dub", '<div data-id="9001"></div>'],
-    ["vidtube.site/stream/getSources?id=9001&type=sub", json({ sources: { file: "https://cdn.example/frieren-sub.m3u8" }, tracks: [{ file: "https://subs.example/en.vtt", label: "English", kind: "captions", default: true }] })],
+    ["vidtube.site/stream/getSources?id=9001&type=sub", json({ sources: { file: "https://cdn.example/frieren-sub.m3u8" }, tracks: [{ file: "https://subs.example/en.vtt?x=1", label: "English", kind: "Captions", default: true, language: "English (CC)" }, { url: "https://subs.example/es.ass", label: "Spanish", kind: "subtitles" }] })],
     ["vidtube.site/stream/getSources?id=9001&type=dub", json({ sources: { file: "https://cdn.example/frieren-dub.m3u8" }, tracks: [] })],
     ["megaplay.buzz/stream/mal/52991/1/sub", '<div data-id="9002"></div>'],
     ["megaplay.buzz/stream/getSourcesNew?id=9002&type=sub", json({ enc: ENC, tracks: [] })]
@@ -113,6 +116,26 @@ test("getStreams sub: plain vidtube + AES-decrypted megaplay, native only", asyn
   const sub = streams.find((s) => s.subtitles.length);
   assert.ok(sub && sub.subtitles[0].label === "English" && sub.subtitles[0].is_default === true);
   assert.ok(streams[0].headers.some((h) => h.name === "Referer"));
+});
+
+test("subtitles regression: kind case, display-name language, URL format fallback, decrypted tracks", async () => {
+  const eps = await anikoto.getEpisodes({ provider_anime_id: "frieren" });
+  const streams = await anikoto.getStreams(eps[0], { audio: "Sub" });
+  const plain = streams.find((s) => s.url.includes("frieren-sub.m3u8"));
+  assert.ok(plain, "plain stream missing: " + JSON.stringify(streams.map((s) => s.url)));
+  const en = plain.subtitles.find((s) => s.label === "English");
+  assert.ok(en, "uppercase kind Captions track dropped: " + JSON.stringify(plain.subtitles));
+  assert.equal(en.language, "en", "rawLang 'English (CC)' must normalize to en");
+  assert.equal(en.format, "vtt", ".vtt URL fallback (before ?)");
+  const es = plain.subtitles.find((s) => s.label === "Spanish");
+  assert.ok(es, "t.url track dropped: " + JSON.stringify(plain.subtitles));
+  assert.equal(es.language, "es");
+  assert.equal(es.format, "ass", ".ass URL fallback when format missing");
+  const encStream = streams.find((s) => s.url.includes("enc-master.m3u8"));
+  assert.ok(encStream, "encrypted stream missing");
+  assert.equal(encStream.subtitles.length, 1, "decrypted j.enc tracks must be kept despite outer tracks: []");
+  assert.equal(encStream.subtitles[0].language, "ja");
+  assert.equal(encStream.subtitles[0].format, "srt");
 });
 
 test("getStreams dub: only dub cut, audio never substituted", async () => {

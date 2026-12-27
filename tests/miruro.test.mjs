@@ -9,7 +9,9 @@ const EPISODES = {
     bee: {
       episodes: {
         sub: [{ id: "watch/bee/20/sub/anikoto-1", number: 1, title: "Enter: Naruto Uzumaki!", image: "https://img.example/ep1.jpg", airDate: "2002-10-03" },
-              { id: "watch/bee/20/sub/anikoto-2", number: 2, title: "My Name is Konohamaru!" }],
+              { id: "watch/bee/20/sub/anikoto-2", number: 2, title: "My Name is Konohamaru!" },
+              { id: "watch/bee/20/sub/shadow-1", number: 3, title: "Shadow ep" },
+              { id: "watch/bee/20/sub/array-1", number: 4, title: "Array ep" }],
         dub: [{ id: "watch/bee/20/dub/anikoto-1", number: 1, title: "Enter: Naruto Uzumaki!" }]
       }
     },
@@ -41,6 +43,16 @@ function fixtureFetch(url) {
   else if (u.includes("/info/20")) payload = { id: 20, title: { english: "Naruto" }, format: "TV", seasonYear: 2002 };
   else if (u.includes("/info/99999")) payload = null, payload = { id: 20, title: { english: "Naruto" } }; // mirror lying about id
   else if (u.includes("/episodes/20")) payload = EPISODES;
+  else if (u.includes("/watch/bee/20/sub/shadow-1")) payload = {
+    streams: [{ url: "https://cdn.example/shadow.m3u8", type: "hls" }],
+    subtitles: [],
+    tracks: [{ url: "https://subs.example/ja.ass", label: "Japanese", language: "Japanese", kind: "Subtitles", format: "captions" }]
+  };
+  else if (u.includes("/watch/bee/20/sub/array-1")) payload = {
+    results: [{ url: "https://cdn.example/array.m3u8", type: "hls" }],
+    subtitles: [{ file: "https://subs.example/en.vtt?tok=1", label: "English (CC)", language: "English (CC)", kind: "SUBTITLES" }],
+    tracks: []
+  };
   else if (u.includes("/watch/bee/20/sub/")) payload = WATCH_SUB;
   else if (u.includes("/watch/bee/20/dub/")) payload = { streams: [{ url: "https://cdn.example/dub.m3u8", type: "hls" }] };
   else if (u.includes("://evil.example/")) throw new Error("undeclared host fetched: " + u);
@@ -88,7 +100,7 @@ test("resolveAnime returns null when mirror reports a different id", async () =>
 
 test("getEpisodes merges sub/dub per number (one STILL episode)", async () => {
   const eps = await miruro.getEpisodes({ provider_anime_id: "20" });
-  assert.equal(eps.length, 2);
+  assert.equal(eps.length, 4);
   assert.equal(eps[0].number, 1);
   assert.equal(eps[0].has_sub, true);
   assert.equal(eps[0].has_dub, true);
@@ -112,6 +124,28 @@ test("getStreams filters embeds, strips Cookie header, attaches subtitles", asyn
   assert.equal(hls.subtitles.length, 1, "http subtitle must be dropped");
   assert.equal(hls.subtitles[0].label, "English");
   assert.equal(hls.subtitles[0].is_default, true);
+  assert.equal(hls.subtitles[0].language, "en");
+  assert.equal(hls.subtitles[0].format, "vtt");
+});
+
+test("subtitles regression: empty subtitles must not shadow tracks; kind case; display-name language", async () => {
+  const eps = await miruro.getEpisodes({ provider_anime_id: "20" });
+  const ep3 = eps.find((e) => e.number === 3);
+  const streams = await miruro.getStreams(ep3, { audio: "Sub" });
+  assert.ok(streams.length >= 1, "shadow stream missing");
+  assert.equal(streams[0].subtitles.length, 1, "tracks dropped behind subtitles: []: " + JSON.stringify(streams[0].subtitles));
+  assert.equal(streams[0].subtitles[0].language, "ja", "rawLang 'Japanese' must normalize to ja");
+  assert.equal(streams[0].subtitles[0].format, "ass", "generic format 'captions' must fall back to .ass URL");
+});
+
+test("subtitles regression: array payload.results keeps top-level payload.subtitles", async () => {
+  const eps = await miruro.getEpisodes({ provider_anime_id: "20" });
+  const ep4 = eps.find((e) => e.number === 4);
+  const streams = await miruro.getStreams(ep4, { audio: "Sub" });
+  assert.ok(streams.length >= 1, "array-results stream missing: " + JSON.stringify(streams));
+  assert.equal(streams[0].subtitles.length, 1, "top-level subtitles dropped: " + JSON.stringify(streams[0].subtitles));
+  assert.equal(streams[0].subtitles[0].language, "en", "'English (CC)' must normalize to en");
+  assert.equal(streams[0].subtitles[0].format, "vtt");
 });
 
 test("getStreams dub preference never returns sub streams", async () => {

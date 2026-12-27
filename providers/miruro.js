@@ -331,6 +331,99 @@ function transportOf(stream, url) {
   return null;
 }
 
+// ---- subtitle normalization ---------------------------------------------------
+var SUBTITLE_LANG_NAMES = {
+  english: "en", spanish: "es", japanese: "ja", portuguese: "pt", french: "fr",
+  german: "de", italian: "it", russian: "ru", chinese: "zh", korean: "ko",
+  arabic: "ar", hindi: "hi", indonesian: "id", turkish: "tr", polish: "pl",
+  dutch: "nl", vietnamese: "vi", thai: "th", malay: "ms", ukrainian: "uk",
+  czech: "cs", danish: "da", finnish: "fi", greek: "el", hebrew: "he",
+  hungarian: "hu", norwegian: "no", romanian: "ro", swedish: "sv", bulgarian: "bg",
+  croatian: "hr", persian: "fa", bengali: "bn", tamil: "ta", telugu: "te",
+  urdu: "ur", filipino: "tl", tagalog: "tl"
+};
+function canonicalLangCode(code) {
+  return String(code).split("-").map(function (p, i) {
+    if (i === 0) return p.toLowerCase();
+    if (p.length === 2) return p.toUpperCase();
+    if (p.length === 4) return p.charAt(0).toUpperCase() + p.slice(1).toLowerCase();
+    return p.toLowerCase();
+  }).join("-");
+}
+function langFromCandidate(raw) {
+  var s = String(raw || "").trim();
+  if (!s) return null;
+  var bare = s.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  var low = bare.toLowerCase();
+  if (SUBTITLE_LANG_NAMES[low]) return SUBTITLE_LANG_NAMES[low];
+  if (/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(bare)) return canonicalLangCode(bare);
+  var first = low.split(/[\s_/]+/)[0];
+  if (first && SUBTITLE_LANG_NAMES[first]) return SUBTITLE_LANG_NAMES[first];
+  return null;
+}
+function inferSubtitleLanguage(rawLang, label) {
+  return langFromCandidate(rawLang) || langFromCandidate(label)
+    || String(rawLang || "").trim() || String(label || "").trim() || "und";
+}
+function subtitleFormatFromUrl(url) {
+  var path = String(url || "").split(/[?#]/)[0].toLowerCase();
+  var m = path.match(/\.(vtt|srt|ass|ssa|ttml|xml)$/);
+  if (!m) return null;
+  return m[1] === "xml" ? "ttml" : m[1];
+}
+function specificSubtitleFormat(declared) {
+  var d = String(declared || "").trim().toLowerCase();
+  if (!d || d === "captions" || d === "caption" || d === "subtitles" || d === "subtitle") return null;
+  if (d.indexOf("vtt") > -1) return "vtt";
+  if (d.indexOf("srt") > -1) return "srt";
+  if (d.indexOf("ssa") > -1) return "ssa";
+  if (d.indexOf("ass") > -1) return "ass";
+  if (d.indexOf("ttml") > -1) return "ttml";
+  if (d === "xml") return "ttml";
+  return null;
+}
+function normalizeSubtitleFormat(sub) {
+  if (!sub || typeof sub !== "object") return subtitleFormatFromUrl(sub || "");
+  var declared = sub.format || sub.type || sub.mime || sub.mimeType || "";
+  return specificSubtitleFormat(declared) || subtitleFormatFromUrl(sub.url || sub.file || "");
+}
+function mapSubtitleList(list) {
+  if (!Array.isArray(list)) return [];
+  var out = [];
+  list.forEach(function (sub) {
+    if (!sub) return;
+    var kind = String(sub.kind || "").trim().toLowerCase();
+    if (kind && kind !== "captions" && kind !== "subtitles") return;
+    var url = String(sub.url || sub.file || "");
+    if (!/^https:\/\//i.test(url)) return;
+    var label = String(sub.label || sub.title || sub.language || sub.lang || "Subtitle");
+    out.push({
+      url: url.split("#")[0],
+      language: inferSubtitleLanguage(sub.language || sub.lang || "", label),
+      label: label,
+      format: normalizeSubtitleFormat(sub),
+      is_default: !!(sub.isDefault || sub.default)
+    });
+  });
+  return out;
+}
+function collectSubtitles(sources) {
+  var out = [], seen = {};
+  (sources || []).forEach(function (src) {
+    if (!src || typeof src !== "object") return;
+    var lists = [];
+    if (Array.isArray(src.subtitles)) lists.push(src.subtitles);
+    if (Array.isArray(src.tracks)) lists.push(src.tracks);
+    lists.forEach(function (list) {
+      mapSubtitleList(list).forEach(function (s) {
+        var k = s.url + "\n" + s.label;
+        if (!seen[k]) { seen[k] = 1; out.push(s); }
+      });
+    });
+  });
+  return out;
+}
+
 function mapStreams(payload) {
   var data = payload && payload.results && typeof payload.results === "object" ? payload.results : payload;
   var streams = [];
@@ -338,19 +431,11 @@ function mapStreams(payload) {
   else if (Array.isArray(data && data.streams)) streams = data.streams;
   else if (data && data.bestStream && data.bestStream.url) streams = [data.bestStream].concat(data.streams || []);
   else if (data && data.stream && data.stream.url) streams = [data.stream];
-  var subtitles = (Array.isArray(data && data.subtitles) ? data.subtitles : []).map(function (sub) {
-    if (!sub) return null;
-    var url = String(sub.url || sub.file || "");
-    if (!/^https:\/\//i.test(url)) return null;
-    var label = String(sub.label || sub.title || sub.language || "Subtitle");
-    return {
-      url: url,
-      language: String(sub.language || sub.lang || label),
-      label: label,
-      is_default: !!(sub.isDefault || sub.default)
-    };
-  }).filter(Boolean);
-  var globalReferer = data && (data.referer || data.referrer) || null;
+  // Merge subtitles AND tracks at every level: an empty [] in one must
+  // never shadow a populated sibling (payload, unwrapped data, or stream).
+  var responseSubtitles = collectSubtitles([payload, data]);
+  var globalReferer = (data && (data.referer || data.referrer))
+    || (payload && (payload.referer || payload.referrer)) || null;
   var out = [], seen = {};
   streams.forEach(function (stream) {
     if (!stream) return;
@@ -370,6 +455,14 @@ function mapStreams(payload) {
     var referer = stream.referer || globalReferer;
     var hasReferer = headers.some(function (h) { return h.name.toLowerCase() === "referer"; });
     if (referer && !hasReferer) headers.push({ name: "Referer", value: String(referer) });
+    var streamSubtitles = collectSubtitles([stream]);
+    var mergedSubs = responseSubtitles.slice();
+    var subSeen = {};
+    mergedSubs.forEach(function (s) { subSeen[s.url + "\n" + s.label] = 1; });
+    streamSubtitles.forEach(function (s) {
+      var k = s.url + "\n" + s.label;
+      if (!subSeen[k]) { subSeen[k] = 1; mergedSubs.push(s); }
+    });
     out.push({
       url: url,
       transport: transport,
@@ -378,7 +471,7 @@ function mapStreams(payload) {
       server_name: null,
       quality: String(stream.quality || stream.label || stream.resolution || "Adaptive"),
       headers: headers,
-      subtitles: subtitles,
+      subtitles: mergedSubs,
       expires_at_ms: null,
       refresh_token: null,
       can_refresh: false

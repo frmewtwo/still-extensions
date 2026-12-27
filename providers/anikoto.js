@@ -121,21 +121,24 @@ function _b64urlBytes(s) {
   while (pad--) t += "=";
   try { return base64ToBytes(t); } catch (e) { return []; }
 }
-function _fileFromSources(j) {
-  var s = j && j.sources;
-  var file = s ? (s.file || (s[0] && s[0].file)) : null;
-  if (file) return file;
+function _decryptedPayload(j) {
   if (!j || !j.enc) return null;
   try {
     var ct = _b64urlBytes(j.enc);
     if (!ct.length || ct.length % 16 !== 0) return null;
     var pt = _bytesToStr(_aesCbcDecrypt(ct, _padBytes(MEGA_AES_KEY, 32), _padBytes(MEGA_AES_IV, 16)));
     var o = JSON.parse(pt);
-    if (!o) return null;
-    if (o.file) return o.file;
-    s = o.sources;
-    return s ? (s.file || (s[0] && s[0].file)) : null;
+    return o && typeof o === "object" ? o : null;
   } catch (e) { return null; }
+}
+function _fileOfPayload(p) {
+  if (!p) return null;
+  if (p.file) return p.file;
+  var s = p.sources;
+  return s ? (s.file || (s[0] && s[0].file)) : null;
+}
+function _fileFromSources(j) {
+  return _fileOfPayload(j) || _fileOfPayload(_decryptedPayload(j));
 }
 
 // ---- title / season matching ------------------------------------------------
@@ -451,6 +454,69 @@ async function getServers(episode) {
 function _cutOf(embed) {
   return (String(embed || "").match(/\/(sub|hsub|dub)\/?(?:[?#]|$)/i) || [])[1] || null;
 }
+
+// ---- subtitle normalization ---------------------------------------------------
+var SUBTITLE_LANG_NAMES = {
+  english: "en", spanish: "es", japanese: "ja", portuguese: "pt", french: "fr",
+  german: "de", italian: "it", russian: "ru", chinese: "zh", korean: "ko",
+  arabic: "ar", hindi: "hi", indonesian: "id", turkish: "tr", polish: "pl",
+  dutch: "nl", vietnamese: "vi", thai: "th", malay: "ms", ukrainian: "uk",
+  czech: "cs", danish: "da", finnish: "fi", greek: "el", hebrew: "he",
+  hungarian: "hu", norwegian: "no", romanian: "ro", swedish: "sv", bulgarian: "bg",
+  croatian: "hr", persian: "fa", bengali: "bn", tamil: "ta", telugu: "te",
+  urdu: "ur", filipino: "tl", tagalog: "tl"
+};
+function _canonicalLangCode(code) {
+  return String(code).split("-").map(function (p, i) {
+    if (i === 0) return p.toLowerCase();
+    if (p.length === 2) return p.toUpperCase();
+    if (p.length === 4) return p.charAt(0).toUpperCase() + p.slice(1).toLowerCase();
+    return p.toLowerCase();
+  }).join("-");
+}
+function _langFromCandidate(raw) {
+  var s = String(raw || "").trim();
+  if (!s) return null;
+  var bare = s.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  var low = bare.toLowerCase();
+  if (SUBTITLE_LANG_NAMES[low]) return SUBTITLE_LANG_NAMES[low];
+  if (/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(bare)) return _canonicalLangCode(bare);
+  var first = low.split(/[\s_/]+/)[0];
+  if (first && SUBTITLE_LANG_NAMES[first]) return SUBTITLE_LANG_NAMES[first];
+  return null;
+}
+function _inferSubtitleLanguage(rawLang, label) {
+  return _langFromCandidate(rawLang) || _langFromCandidate(label)
+    || String(rawLang || "").trim() || String(label || "").trim() || "und";
+}
+function _subtitleFormatFromUrl(url) {
+  var path = String(url || "").split(/[?#]/)[0].toLowerCase();
+  var m = path.match(/\.(vtt|srt|ass|ssa|ttml|xml)$/);
+  if (!m) return null;
+  return m[1] === "xml" ? "ttml" : m[1];
+}
+function _specificSubtitleFormat(declared) {
+  var d = String(declared || "").trim().toLowerCase();
+  if (!d || d === "captions" || d === "caption" || d === "subtitles" || d === "subtitle") return null;
+  if (d.indexOf("vtt") > -1) return "vtt";
+  if (d.indexOf("srt") > -1) return "srt";
+  if (d.indexOf("ssa") > -1) return "ssa";
+  if (d.indexOf("ass") > -1) return "ass";
+  if (d.indexOf("ttml") > -1) return "ttml";
+  if (d === "xml") return "ttml";
+  return null;
+}
+function _normalizeSubtitleFormat(a, b) {
+  var declared = "", url = "";
+  if (a && typeof a === "object") {
+    declared = a.format || a.type || a.mime || a.mimeType || "";
+    url = a.url || a.file || b || "";
+  } else {
+    declared = a || "";
+    url = b || "";
+  }
+  return _specificSubtitleFormat(declared) || _subtitleFormatFromUrl(url);
+}
 async function extractPlayer(embed, cat, serverName, server) {
   var base = (embed.match(/^(https?:\/\/[^/]+)/) || [])[1] || "https://vidtube.site";
   var type = _cutOf(embed) || cat;
@@ -470,18 +536,34 @@ async function extractPlayer(embed, cat, serverName, server) {
   var transport = /\.m3u8(?:[?#]|$)/i.test(url) ? "hls" : (/\.mpd(?:[?#]|$)/i.test(url) ? "dash" : (/\.mp4(?:[?#]|$)/i.test(url) ? "mp4" : null));
   if (!transport) throw new Error("AniKoto: unsupported stream container");
   var subtitles = [];
-  var tracks = (j && j.tracks) || [];
-  for (var i = 0; i < tracks.length; i++) {
-    var t = tracks[i];
-    if (!t || !t.file || !/^https:\/\//i.test(String(t.file))) continue;
-    if (t.kind && t.kind !== "captions" && t.kind !== "subtitles") continue;
-    var label = String(t.label || "Sub");
-    subtitles.push({
-      url: String(t.file).split("#")[0],
-      language: label,
-      label: label,
-      is_default: !!t["default"]
-    });
+  var seenSub = {};
+  var payloads = [j, _decryptedPayload(j)];
+  for (var pi = 0; pi < payloads.length; pi++) {
+    var p = payloads[pi];
+    if (!p) continue;
+    var both = [];
+    if (Array.isArray(p.tracks)) both = both.concat(p.tracks);
+    if (Array.isArray(p.subtitles)) both = both.concat(p.subtitles);
+    for (var i = 0; i < both.length; i++) {
+      var t = both[i];
+      if (!t) continue;
+      var tUrl = String(t.url || t.file || "");
+      if (!/^https:\/\//i.test(tUrl)) continue;
+      var kind = String(t.kind || "").trim().toLowerCase();
+      if (kind && kind !== "captions" && kind !== "subtitles") continue;
+      var cleanUrl = tUrl.split("#")[0];
+      var label = String(t.label || t.title || t.language || t.lang || "Sub");
+      var skey = cleanUrl + "\n" + label;
+      if (seenSub[skey]) continue;
+      seenSub[skey] = 1;
+      subtitles.push({
+        url: cleanUrl,
+        language: _inferSubtitleLanguage(t.language || t.lang || "", label),
+        label: label,
+        format: _normalizeSubtitleFormat(t, tUrl),
+        is_default: !!(t["default"] || t.isDefault)
+      });
+    }
   }
   return {
     url: url,
