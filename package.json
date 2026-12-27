@@ -1,0 +1,13 @@
+{
+  "name": "still-extensions",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Official anime-only extensions for STILL (SDK v1.0.0)",
+  "type": "module",
+  "scripts": {
+    "generate": "node scripts/generate-index.mjs",
+    "validate": "node scripts/validate.mjs",
+    "test": "node --test tests/miruro.test.mjs tests/anikoto.test.mjs"
+  },
+  "engines": { "node": ">=20" }
+}

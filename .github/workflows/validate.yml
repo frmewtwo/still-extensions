@@ -1,0 +1,25 @@
+name: validate
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Regenerate index (idempotent check)
+        run: |
+          node scripts/generate-index.mjs
+          git diff --exit-code index.json
+      - name: Validate manifest + provider contracts
+        run: node scripts/validate.mjs
+      - name: Fixture tests
+        run: node --test tests/miruro.test.mjs tests/anikoto.test.mjs
+      # Live provider checks are intentionally NOT in CI: upstreams are
+      # third-party sites with bot/geo sensitivity. Run manually:
+      #   node scripts/live-check.mjs miruro "Naruto" 20 1 sub

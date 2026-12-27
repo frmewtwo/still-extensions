@@ -1,0 +1,132 @@
+// Fixture tests for Miruro against a mock STILL bridge (__still.fetch
+// returning the exact STILL response shape: {status, text(), headers.get}).
+// Payload shapes mirror the live API (api.hiyori.tv) captured 2026-12-27.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+const EPISODES = {
+  providers: {
+    bee: {
+      episodes: {
+        sub: [{ id: "watch/bee/20/sub/anikoto-1", number: 1, title: "Enter: Naruto Uzumaki!", image: "https://img.example/ep1.jpg", airDate: "2002-10-03" },
+              { id: "watch/bee/20/sub/anikoto-2", number: 2, title: "My Name is Konohamaru!" }],
+        dub: [{ id: "watch/bee/20/dub/anikoto-1", number: 1, title: "Enter: Naruto Uzumaki!" }]
+      }
+    },
+    sun: {
+      episodes: {
+        sub: [{ id: "watch/sun/20/sub/icarus-1", number: 1, title: "Enter: Naruto Uzumaki!" }],
+        dub: []
+      }
+    }
+  }
+};
+const WATCH_SUB = {
+  streams: [
+    { url: "https://fetch1.nexabloom.top/anime/x/master.m3u8", quality: "Auto", type: "hls", headers: { Referer: "https://megaplay.buzz/", Cookie: "secret=1" } },
+    { url: "https://megaplay.buzz/stream/s-2/12352/sub", type: "embed" },
+    { url: "https://cdn.example/ep1.mp4", quality: "720p", type: "mp4" }
+  ],
+  subtitles: [
+    { url: "https://subs.example/eng.vtt", label: "English", language: "en", isDefault: true },
+    { url: "http://insecure.example/x.vtt", label: "Bad" }
+  ]
+};
+
+function fixtureFetch(url) {
+  const u = String(url);
+  const body = (obj) => JSON.stringify(obj);
+  let payload = null;
+  if (u.includes("/search?query=Naruto")) payload = { results: [{ id: 20, title: { english: "Naruto", romaji: "NARUTO" }, format: "TV", seasonYear: 2002, season: "FALL" }, { id: 10075, title: { english: "NARUTO×UT" }, seasonYear: 2011 }] };
+  else if (u.includes("/info/20")) payload = { id: 20, title: { english: "Naruto" }, format: "TV", seasonYear: 2002 };
+  else if (u.includes("/info/99999")) payload = null, payload = { id: 20, title: { english: "Naruto" } }; // mirror lying about id
+  else if (u.includes("/episodes/20")) payload = EPISODES;
+  else if (u.includes("/watch/bee/20/sub/")) payload = WATCH_SUB;
+  else if (u.includes("/watch/bee/20/dub/")) payload = { streams: [{ url: "https://cdn.example/dub.m3u8", type: "hls" }] };
+  else if (u.includes("://evil.example/")) throw new Error("undeclared host fetched: " + u);
+  const text = payload === null ? "{}" : body(payload);
+  return Promise.resolve({
+    ok: true, status: payload === null ? 404 : 200, url: u,
+    headers: { get: () => null, raw: () => ({}) },
+    text: async () => text,
+    json: async () => JSON.parse(text)
+  });
+}
+
+globalThis.__still = {
+  sdkVersion: "1.0.0",
+  fetch: (url) => fixtureFetch(url),
+  crypto: { sha256: () => "0".repeat(64), base64Encode: (s) => s, base64Decode: (s) => s },
+  storage: { get: () => null, set: () => true, remove: () => {} },
+  settings: {}
+};
+
+const { default: miruro } = await import("../providers/miruro.js");
+
+test("initialize + searchAnime returns AniList-id matches", async () => {
+  await miruro.initialize({ sdkVersion: "1.0.0", extensionId: "still.miruro", extensionVersion: "1.0.0", settings: {} });
+  const res = await miruro.searchAnime("Naruto");
+  assert.equal(res.length, 2);
+  assert.equal(res[0].provider_id, "still.miruro");
+  assert.equal(res[0].anilist_id, 20);
+  assert.equal(res[0].provider_anime_id, "20");
+  assert.equal(res[0].release_year, 2002);
+});
+
+test("resolveAnime exact AniList id wins and carries season through", async () => {
+  const m = await miruro.resolveAnime({ anilist_id: 20, title: "Naruto", season: 1, format: "TV", release_year: 2002, title_hints: [] });
+  assert.ok(m);
+  assert.equal(m.anilist_id, 20);
+  assert.equal(m.provider_anime_id, "20");
+  assert.equal(m.season, 1);
+});
+
+test("resolveAnime returns null when mirror reports a different id", async () => {
+  const m = await miruro.resolveAnime({ anilist_id: 99999, title: "Naruto", season: 1, title_hints: [] });
+  assert.equal(m, null);
+});
+
+test("getEpisodes merges sub/dub per number (one STILL episode)", async () => {
+  const eps = await miruro.getEpisodes({ provider_anime_id: "20" });
+  assert.equal(eps.length, 2);
+  assert.equal(eps[0].number, 1);
+  assert.equal(eps[0].has_sub, true);
+  assert.equal(eps[0].has_dub, true);
+  assert.equal(eps[1].has_dub, false);
+  assert.equal(eps[0].thumbnail_url, "https://img.example/ep1.jpg");
+  const servers = await miruro.getServers(eps[0]);
+  assert.ok(servers.some((s) => s.audio === "Sub"));
+  assert.ok(servers.some((s) => s.audio === "Dub"));
+});
+
+test("getStreams filters embeds, strips Cookie header, attaches subtitles", async () => {
+  const eps = await miruro.getEpisodes({ provider_anime_id: "20" });
+  const streams = await miruro.getStreams(eps[0], { audio: "Sub" });
+  assert.ok(streams.length >= 2);
+  assert.ok(streams.every((s) => ["hls", "dash", "mp4"].includes(s.transport)));
+  assert.ok(streams.every((s) => s.audio === "sub"));
+  assert.ok(!streams.some((s) => s.url.includes("/stream/s-2/")), "embed entry leaked");
+  const hls = streams.find((s) => s.transport === "hls");
+  assert.ok(!hls.headers.some((h) => h.name.toLowerCase() === "cookie"), "Cookie header must be dropped");
+  assert.ok(hls.headers.some((h) => h.name === "Referer"));
+  assert.equal(hls.subtitles.length, 1, "http subtitle must be dropped");
+  assert.equal(hls.subtitles[0].label, "English");
+  assert.equal(hls.subtitles[0].is_default, true);
+});
+
+test("getStreams dub preference never returns sub streams", async () => {
+  const eps = await miruro.getEpisodes({ provider_anime_id: "20" });
+  const streams = await miruro.getStreams(eps[0], { audio: "Dub" });
+  assert.ok(streams.length >= 1);
+  assert.ok(streams.every((s) => s.audio === "dub"));
+  // Episode 2 has no dub: must return [] rather than substitute sub.
+  const ep2 = await miruro.getStreams(eps[1], { audio: "Dub" });
+  assert.deepEqual(ep2, []);
+});
+
+test("settings descriptors exist and manifest settings match keys", async () => {
+  const { SHIPPED } = await import("../scripts/extensions.mjs");
+  const manifest = SHIPPED.find((e) => e.id === "still.miruro");
+  const keys = miruro.getSettings().map((s) => s.key).sort();
+  assert.deepEqual(keys, manifest.settings.map((s) => s.key).sort());
+});
