@@ -451,6 +451,36 @@ async function getServers(episode) {
 function _cutOf(embed) {
   return (String(embed || "").match(/\/(sub|hsub|dub)\/?(?:[?#]|$)/i) || [])[1] || null;
 }
+function _normalizeSubtitleFormat(t) {
+  if (!t) return null;
+  var raw = t.format || t.mimeType || t.mime_type || t.mime || t.type || "";
+  var v = String(raw).trim().toLowerCase();
+  if (!v || v === "subtitles" || v === "captions" || v === "text") return null;
+  if (v === "vtt" || v === "webvtt" || v === "text/vtt" || v === "application/vtt") return "vtt";
+  if (v === "srt" || v === "subrip" || v === "application/x-subrip" || v === "text/srt" || v === "application/srt") return "srt";
+  if (v === "ass" || v === "ssa" || v === "text/x-ssa" || v === "text/x-ass" || v === "text/ass" || v === "text/ssa" || v === "application/x-ass" || v === "application/x-ssa") return v.indexOf("ssa") !== -1 ? "ssa" : "ass";
+  if (v === "ttml" || v === "dfxp" || v === "application/ttml+xml" || v === "text/ttml" || v === "application/xml+ttml") return "ttml";
+  return v.indexOf("/") !== -1 ? v : null;
+}
+function _inferSubtitleLanguage(rawLang, label) {
+  var lang = String(rawLang || "").trim();
+  if (lang) return lang;
+  var l = String(label || "").trim().toLowerCase();
+  if (/\b(english|eng)\b/.test(l)) return "en";
+  if (/\b(japanese|jpn)\b/.test(l)) return "ja";
+  if (/\b(spanish|spa|español)\b/.test(l)) return "es";
+  if (/\b(french|fra|fre|français)\b/.test(l)) return "fr";
+  if (/\b(german|deu|ger|deutsch)\b/.test(l)) return "de";
+  if (/\b(italian|ita|italiano)\b/.test(l)) return "it";
+  if (/\b(portuguese|por|português)\b/.test(l)) return "pt";
+  if (/\b(russian|rus)\b/.test(l)) return "ru";
+  if (/\b(korean|kor)\b/.test(l)) return "ko";
+  if (/\b(chinese|zho|chi)\b/.test(l)) return "zh";
+  if (/\b(arabic|ara)\b/.test(l)) return "ar";
+  if (/\b(hindi|hin)\b/.test(l)) return "hi";
+  if (/\b(indonesian|ind)\b/.test(l)) return "id";
+  return String(label || "").trim() || "und";
+}
 async function extractPlayer(embed, cat, serverName, server) {
   var base = (embed.match(/^(https?:\/\/[^/]+)/) || [])[1] || "https://vidtube.site";
   var type = _cutOf(embed) || cat;
@@ -475,13 +505,17 @@ async function extractPlayer(embed, cat, serverName, server) {
     var t = tracks[i];
     if (!t || !t.file || !/^https:\/\//i.test(String(t.file))) continue;
     if (t.kind && t.kind !== "captions" && t.kind !== "subtitles") continue;
-    var label = String(t.label || "Sub");
-    subtitles.push({
+    var rawLang = t.language || t.lang || t.srclang || "";
+    var label = String(t.label || rawLang || "Subtitle");
+    var entry = {
       url: String(t.file).split("#")[0],
-      language: label,
+      language: _inferSubtitleLanguage(rawLang, label),
       label: label,
-      is_default: !!t["default"]
-    });
+      is_default: !!(t["default"] || t.isDefault || t.is_default)
+    };
+    var format = _normalizeSubtitleFormat(t);
+    if (format) entry.format = format;
+    subtitles.push(entry);
   }
   return {
     url: url,
