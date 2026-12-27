@@ -97,7 +97,7 @@
         }
       ],
       "nsfw": false,
-      "sha256": "d22bd6b0f7c73197fe20d4e5684d96c0b3b47d0fd33888d2629b00bab10ff12a",
+      "sha256": "757c6dca429f6d2279f3fcc94b101b0ef641ab0fa363ea868f823739a0c003bb",
       "signature": null
     },
     {
@@ -139,7 +139,7 @@
       "publisher_id": "still.official",
       "settings": [],
       "nsfw": false,
-      "sha256": "938dd0e861884320aeb982184fe2a68188a9ee9c1abcd382fc57488f723055c8",
+      "sha256": "9fa4db79a6dbe6cf8341ab84f7c6f2f1166530327bdaad6b8d293dc7a7d00b34",
       "signature": null
     }
   ]

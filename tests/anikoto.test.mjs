@@ -114,7 +114,7 @@ test("getStreams sub: plain vidtube + AES-decrypted megaplay, native only", asyn
   assert.ok(streams.every((s) => s.transport === "hls" && s.audio === "sub"));
   assert.ok(streams.every((s) => !s.url.includes("#anikoto-")), "fragment tagging must not leak");
   const sub = streams.find((s) => s.subtitles.length);
-  assert.ok(sub && sub.subtitles[0].label === "English" && sub.subtitles[0].is_default === true);
+  assert.ok(sub && sub.subtitles[0].label === "English" && sub.subtitles[0].language === "en" && sub.subtitles[0].is_default === true);
   assert.ok(streams[0].headers.some((h) => h.name === "Referer"));
 });
 

@@ -396,13 +396,13 @@ function mapSubtitleList(list) {
     if (kind && kind !== "captions" && kind !== "subtitles") return;
     var url = String(sub.url || sub.file || "");
     if (!/^https:\/\//i.test(url)) return;
-    var label = String(sub.label || sub.title || sub.language || sub.lang || "Subtitle");
+    var label = String(sub.label || sub.title || sub.language || sub.lang || sub.srclang || "Subtitle");
     out.push({
       url: url.split("#")[0],
-      language: inferSubtitleLanguage(sub.language || sub.lang || "", label),
+      language: inferSubtitleLanguage(sub.language || sub.lang || sub.srclang || "", label),
       label: label,
       format: normalizeSubtitleFormat(sub),
-      is_default: !!(sub.isDefault || sub.default)
+      is_default: !!(sub.isDefault || sub.is_default || sub.default)
     });
   });
   return out;
@@ -456,10 +456,10 @@ function mapStreams(payload) {
     var hasReferer = headers.some(function (h) { return h.name.toLowerCase() === "referer"; });
     if (referer && !hasReferer) headers.push({ name: "Referer", value: String(referer) });
     var streamSubtitles = collectSubtitles([stream]);
-    var mergedSubs = responseSubtitles.slice();
+    var mergedSubs = streamSubtitles.slice();
     var subSeen = {};
     mergedSubs.forEach(function (s) { subSeen[s.url + "\n" + s.label] = 1; });
-    streamSubtitles.forEach(function (s) {
+    responseSubtitles.forEach(function (s) {
       var k = s.url + "\n" + s.label;
       if (!subSeen[k]) { subSeen[k] = 1; mergedSubs.push(s); }
     });

@@ -552,16 +552,16 @@ async function extractPlayer(embed, cat, serverName, server) {
       var kind = String(t.kind || "").trim().toLowerCase();
       if (kind && kind !== "captions" && kind !== "subtitles") continue;
       var cleanUrl = tUrl.split("#")[0];
-      var label = String(t.label || t.title || t.language || t.lang || "Sub");
+      var label = String(t.label || t.title || t.language || t.lang || t.srclang || "Sub");
       var skey = cleanUrl + "\n" + label;
       if (seenSub[skey]) continue;
       seenSub[skey] = 1;
       subtitles.push({
         url: cleanUrl,
-        language: _inferSubtitleLanguage(t.language || t.lang || "", label),
+        language: _inferSubtitleLanguage(t.language || t.lang || t.srclang || "", label),
         label: label,
         format: _normalizeSubtitleFormat(t, tUrl),
-        is_default: !!(t["default"] || t.isDefault)
+        is_default: !!(t["default"] || t.isDefault || t.is_default)
       });
     }
   }

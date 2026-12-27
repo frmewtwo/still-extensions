@@ -164,3 +164,63 @@ test("settings descriptors exist and manifest settings match keys", async () => 
   const keys = miruro.getSettings().map((s) => s.key).sort();
   assert.deepEqual(keys, manifest.settings.map((s) => s.key).sort());
 });
+
+test("getStreams merges stream-specific subtitles and preserves format and language roles", async () => {
+  const prevFetch = globalThis.__still.fetch;
+  globalThis.__still.fetch = async (url) => {
+    if (String(url).includes("/watch/")) {
+      return {
+        ok: true, status: 200, url,
+        headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({
+          streams: [{
+            url: "https://cdn.example/with-subs.m3u8",
+            type: "hls",
+            quality: "1080p",
+            subtitles: [
+              { url: "https://cdn.example/sub/en-cc", language: "eng", label: "English [CC]", format: "text/vtt", isDefault: false },
+              { url: "https://cdn.example/sub/typeset", label: "English Signs & Songs", mimeType: "text/x-ssa" }
+            ]
+          }],
+          subtitles: [
+            { url: "https://cdn.example/sub/en-std.srt", lang: "en", label: "English", type: "srt", isDefault: true }
+          ]
+        }),
+        json: async () => ({
+          streams: [{
+            url: "https://cdn.example/with-subs.m3u8",
+            type: "hls",
+            quality: "1080p",
+            subtitles: [
+              { url: "https://cdn.example/sub/en-cc", language: "eng", label: "English [CC]", format: "text/vtt", isDefault: false },
+              { url: "https://cdn.example/sub/typeset", label: "English Signs & Songs", mimeType: "text/x-ssa" }
+            ]
+          }],
+          subtitles: [
+            { url: "https://cdn.example/sub/en-std.srt", lang: "en", label: "English", type: "srt", isDefault: true }
+          ]
+        })
+      };
+    }
+    return prevFetch(url);
+  };
+  try {
+    const eps = await miruro.getEpisodes({ provider_anime_id: "20" });
+    const streams = await miruro.getStreams(eps[0], { audio: "Sub" });
+    const target = streams.find((s) => s.url === "https://cdn.example/with-subs.m3u8");
+    assert.ok(target, "expected stream with merged subtitles");
+    assert.equal(target.subtitles.length, 3);
+    assert.equal(target.subtitles[0].format, "vtt");
+    assert.equal(target.subtitles[0].language, "eng");
+    assert.equal(target.subtitles[0].label, "English [CC]");
+    assert.equal(target.subtitles[1].format, "ssa");
+    assert.equal(target.subtitles[1].language, "en");
+    assert.equal(target.subtitles[1].label, "English Signs & Songs");
+    assert.equal(target.subtitles[2].format, "srt");
+    assert.equal(target.subtitles[2].language, "en");
+    assert.equal(target.subtitles[2].label, "English");
+    assert.equal(target.subtitles[2].is_default, true);
+  } finally {
+    globalThis.__still.fetch = prevFetch;
+  }
+});
