@@ -76,7 +76,7 @@ export const SHIPPED = [
     name: "AniKoto",
     description: "Anime via AniKoto (anikototv.to) catalogue: sub/dub server lists resolved to native HLS with external subtitles. AniList identity is title/season matched (site exposes no AniList id).",
     author: "frmewtwo (adapted from mewtwo-repo providers/anikoto.js, MIT)",
-    version: "1.0.3",
+    version: "1.0.4",
     sdk_version: "1.0.0",
     entry_point: "providers/anikoto.js",
     icon: null,
@@ -89,7 +89,7 @@ export const SHIPPED = [
       // Embed hosts rotate mirrors/TLDs; only known-good patterns are
       // declared. An undeclared embed host simply loses that one server.
       domains: [
-        "anikototv.to", "anikoto.cz", "anikotoapi.site",
+        "anikototv.to", "anikototv.bz", "anikoto.cz", "anikotoapi.site",
         "mapper.nekostream.site",
         "megaplay.buzz", "*.megaplay.buzz",
         "vidtube.site", "*.vidtube.site",
