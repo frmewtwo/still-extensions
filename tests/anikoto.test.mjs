@@ -26,9 +26,9 @@ function fixtureFetch(url, opts) {
   calls.push(u);
   const json = (o) => JSON.stringify(o);
   const routes = [
-    ["anikototv.to/filter?keyword=Frieren", `<div class="item"><a href="/watch/frieren"><div class="name d-title">Frieren: Beyond Journey's End</div></a></div><div class="item"><a href="/watch/frieren-season-2"><div class="name d-title">Frieren: Beyond Journey's End Season 2</div></a></div>`],
-    ["anikototv.to/watch/frieren", `<h1 class="title d-title">Frieren: Beyond Journey's End</h1><div data-id="42"></div><meta property="og:image" content="https://img.example/f.jpg"><span>2023</span>`],
-    ['anikototv.to/ajax/episode/list/42', json({ ok: true, result: '<a data-id="501" data-ids="srv-sub-dub" data-num="1" data-sub="1" data-dub="1" data-mal="52991" data-slug="1" data-timestamp="1700000000" title="Episode 1">Episode 1</a><a data-id="502" data-ids="srv-sub-only" data-num="2" data-sub="1" data-dub="0" title="Episode 2">Episode 2</a>' })],
+    ["anikototv.bz/filter?keyword=Frieren", `<div class="item"><a href="/watch/frieren"><div class="name d-title">Frieren: Beyond Journey's End</div></a></div><div class="item"><a href="/watch/frieren-season-2"><div class="name d-title">Frieren: Beyond Journey's End Season 2</div></a></div>`],
+    ["anikototv.bz/watch/frieren", `<h1 class="title d-title">Frieren: Beyond Journey's End</h1><div data-id="42"></div><meta property="og:image" content="https://img.example/f.jpg"><span>2023</span>`],
+    ['anikototv.bz/ajax/episode/list/42', json({ ok: true, result: '<a data-id="501" data-ids="srv-sub-dub" data-num="1" data-sub="1" data-dub="1" data-mal="52991" data-slug="1" data-timestamp="1700000000" title="Episode 1">Episode 1</a><a data-id="502" data-ids="srv-sub-only" data-num="2" data-sub="1" data-dub="0" title="Episode 2">Episode 2</a>' })],
     ["ajax/server/list?servers=srv-sub-dub", json({ ok: true, result: '<div data-type="sub"><li data-link-id="100">VidPlay</li></div><div data-type="dub"><li data-link-id="101">VidPlay</li></div><div data-type="sub"><li data-link-id="102">HD</li></div>' })],
     ["ajax/server/list?servers=srv-sub-only", json({ ok: true, result: '<div data-type="sub"><li data-link-id="100">VidPlay</li></div>' })],
     ["ajax/server?get=100", json({ ok: true, result: { url: "https://vidtube.site/stream/mal/52991/1/sub" } })],
@@ -147,3 +147,101 @@ test("getStreams dub: only dub cut, audio never substituted", async () => {
   const ep2dub = await anikoto.getStreams(eps[1], { audio: "Dub" });
   assert.deepEqual(ep2dub, []);
 });
+
+test("resolveAnime propagates transient errors and does not poison detailCache or serverListCache", async () => {
+  const prevFetch = globalThis.__still.fetch;
+  const seenTimeouts = [];
+  try {
+    // Transient timeout on search must reject, never return null.
+    globalThis.__still.fetch = async (url, opts) => {
+      seenTimeouts.push(opts && opts.timeoutMs);
+      const err = new Error("HTTP request timed out");
+      err.code = "NetworkTimeout";
+      throw err;
+    };
+    await assert.rejects(
+      () => anikoto.resolveAnime({ anilist_id: 1, title: "Transient Title", title_hints: [], season: 1 }),
+      (err) => err && err.code === "NetworkTimeout"
+    );
+    assert.ok(seenTimeouts.every((t) => t > 0 && t <= 5000), "AniKoto timeout must be <= 5000ms: " + JSON.stringify(seenTimeouts));
+
+    // HTTP 200 with no matching cards is verified absence -> returns null.
+    globalThis.__still.fetch = async (url) => ({
+      ok: true, status: 200, url,
+      headers: { get: () => null, raw: () => ({}) },
+      text: async () => "<html><body>No results</body></html>",
+      json: async () => ({})
+    });
+    const empty = await anikoto.resolveAnime({ anilist_id: 2, title: "No Match", title_hints: [], season: 1 });
+    assert.equal(empty, null);
+
+    // First getEpisodes call hits 503 -> must throw and NOT cache empty detail.
+    let detailAttempt = 0;
+    globalThis.__still.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("/watch/transient-slug")) {
+        detailAttempt++;
+        if (detailAttempt === 1) {
+          return {
+            ok: false, status: 503, url,
+            headers: { get: () => null, raw: () => ({}) },
+            text: async () => "",
+            json: async () => ({})
+          };
+        }
+        return {
+          ok: true, status: 200, url,
+          headers: { get: () => null, raw: () => ({}) },
+          text: async () => '<h1 class="title d-title">Recovered</h1><div data-id="99"></div>',
+          json: async () => ({})
+        };
+      }
+      if (u.includes("/ajax/episode/list/99")) {
+        return {
+          ok: true, status: 200, url,
+          headers: { get: () => null, raw: () => ({}) },
+          text: async () => JSON.stringify({ ok: true, result: '<a data-id="1" data-ids="s1" data-num="1" data-sub="1" data-dub="0" title="Ep 1">Ep 1</a>' }),
+          json: async () => ({ ok: true, result: '<a data-id="1" data-ids="s1" data-num="1" data-sub="1" data-dub="0" title="Ep 1">Ep 1</a>' })
+        };
+      }
+      return prevFetch(url);
+    };
+    await assert.rejects(() => anikoto.getEpisodes({ provider_anime_id: "transient-slug" }));
+    const recovered = await anikoto.getEpisodes({ provider_anime_id: "transient-slug" });
+    assert.equal(recovered.length, 1);
+    assert.equal(detailAttempt, 2);
+  } finally {
+    globalThis.__still.fetch = prevFetch;
+  }
+});
+
+test("resolveAnime decodes numeric HTML entities (&#039;, &#x27;) and uses anikototv.bz", async () => {
+  const prevFetch = globalThis.__still.fetch;
+  const seenUrls = [];
+  try {
+    globalThis.__still.fetch = async (url) => {
+      seenUrls.push(String(url));
+      return {
+        ok: true, status: 200, url,
+        headers: { get: () => null, raw: () => ({}) },
+        text: async () =>
+          '<div class="item"><a href="https://anikototv.bz/watch/frieren-c6fbj/ep-1">' +
+          '<div class="name d-title">Frieren: Beyond Journey&#039;s End</div></a></div>',
+        json: async () => ({})
+      };
+    };
+    const match = await anikoto.resolveAnime({
+      anilist_id: 154587,
+      title: "Frieren: Beyond Journey's End",
+      title_hints: [],
+      season: 1
+    });
+    assert.ok(match);
+    assert.equal(match.provider_anime_id, "frieren-c6fbj");
+    assert.equal(match.title, "Frieren: Beyond Journey's End");
+    assert.ok(seenUrls[0].startsWith("https://anikototv.bz/"));
+  } finally {
+    globalThis.__still.fetch = prevFetch;
+  }
+});
+

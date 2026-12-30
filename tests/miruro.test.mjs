@@ -224,3 +224,64 @@ test("getStreams merges stream-specific subtitles and preserves format and langu
     globalThis.__still.fetch = prevFetch;
   }
 });
+
+test("resolveAnime propagates transient errors and only returns null on verified 404 across all mirrors", async () => {
+  const prevFetch = globalThis.__still.fetch;
+  const seenTimeouts = [];
+  try {
+    // All mirrors return 503 -> must throw (never return null for negative caching).
+    globalThis.__still.fetch = async (url, opts) => {
+      seenTimeouts.push(opts && opts.timeoutMs);
+      return {
+        ok: false, status: 503, url,
+        headers: { get: () => null, raw: () => ({}) },
+        text: async () => "",
+        json: async () => ({})
+      };
+    };
+    await assert.rejects(
+      () => miruro.resolveAnime({ anilist_id: 77701, title: "Test", season: 1, title_hints: [] }),
+      (err) => err && err.status === 503 && err.code === "ProviderUnavailable"
+    );
+    assert.ok(seenTimeouts.length === 3, "expected all 3 mirrors tried on 503");
+    assert.ok(seenTimeouts.every((t) => t > 0 && t <= 4000), "per-mirror timeout must be <= 4000ms: " + JSON.stringify(seenTimeouts));
+
+    // Mirror 1 returns 404, mirror 2 times out -> must throw NetworkTimeout, NOT null.
+    let call = 0;
+    globalThis.__still.fetch = async (url) => {
+      call++;
+      if (call === 1) {
+        return {
+          ok: false, status: 404, url,
+          headers: { get: () => null, raw: () => ({}) },
+          text: async () => "{}",
+          json: async () => ({})
+        };
+      }
+      const err = new Error("HTTP request timed out");
+      err.code = "NetworkTimeout";
+      throw err;
+    };
+    await assert.rejects(
+      () => miruro.resolveAnime({ anilist_id: 77702, title: "Test", season: 1, title_hints: [] }),
+      (err) => err && err.code === "NetworkTimeout"
+    );
+
+    // All mirrors return 404 -> verified absence returns null.
+    let notFoundCalls = 0;
+    globalThis.__still.fetch = async (url) => {
+      notFoundCalls++;
+      return {
+        ok: false, status: 404, url,
+        headers: { get: () => null, raw: () => ({}) },
+        text: async () => "{}",
+        json: async () => ({})
+      };
+    };
+    const absent = await miruro.resolveAnime({ anilist_id: 77703, title: "Absent", season: 1, title_hints: [] });
+    assert.equal(absent, null);
+    assert.equal(notFoundCalls, 3);
+  } finally {
+    globalThis.__still.fetch = prevFetch;
+  }
+});

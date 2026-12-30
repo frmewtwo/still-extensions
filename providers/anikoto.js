@@ -27,7 +27,7 @@
 
 var PROVIDER_ID = "still.anikoto";
 var PROVIDER_NAME = "AniKoto";
-var SITE = "https://anikototv.to";
+var SITE = "https://anikototv.bz";
 var API = "https://anikotoapi.site";
 var MAPPER = "https://mapper.nekostream.site/api/mal/";
 var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
@@ -44,13 +44,47 @@ function htmlText(s) {
     .replace(/<[^>]*>/g, " ")
     .replace(/&amp;/g, "&").replace(/&quot;/g, '"')
     .replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
-    .replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
+    .replace(/&nbsp;/g, " ")
+    .replace(/&#(\d+);/g, function (_, n) {
+      var code = parseInt(n, 10);
+      return (code > 0 && code <= 0x10ffff) ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, function (_, h) {
+      var code = parseInt(h, 16);
+      return (code > 0 && code <= 0x10ffff) ? String.fromCodePoint(code) : "";
+    })
+    .replace(/\s+/g, " ").trim();
 }
 
 // ---- HTTP via STILL native bridge -----------------------------------------
+var REQUEST_TIMEOUT_MS = 5000;
+var RESOLVE_BUDGET_MS = 9000;
+
+function classifyFetchError(status, message, causeCode) {
+  var e = new Error(message);
+  var s = Number(status) || 0;
+  if (s) e.status = s;
+  if (causeCode) {
+    e.code = causeCode;
+  } else if (s === 408) {
+    e.code = "NetworkTimeout";
+  } else if (s === 429) {
+    e.code = "RateLimited";
+  } else if (s === 404) {
+    e.code = "NotFound";
+  } else if (!s && /timed?\s*out/i.test(String(message || ""))) {
+    e.code = "NetworkTimeout";
+  } else {
+    e.code = "ProviderUnavailable";
+  }
+  return e;
+}
+
 function bridgeFetch(url, opts) {
   var doFetch = (typeof __still !== "undefined" && __still && __still.fetch) || globalThis.fetch;
-  return doFetch(url, opts || { timeoutMs: 10000 });
+  var effectiveOpts = opts || { timeoutMs: REQUEST_TIMEOUT_MS };
+  if (effectiveOpts.timeoutMs == null) effectiveOpts.timeoutMs = REQUEST_TIMEOUT_MS;
+  return doFetch(url, effectiveOpts);
 }
 function responseText(r) {
   if (!r) return Promise.resolve("");
@@ -58,25 +92,42 @@ function responseText(r) {
   if (typeof r.body === "string") return Promise.resolve(r.body);
   return Promise.resolve("");
 }
-function _get(url, ref, xhr) {
+function _getStrict(url, ref, xhr, timeoutMs) {
   var h = { "User-Agent": UA, Referer: ref || SITE + "/" };
   if (xhr) h["X-Requested-With"] = "XMLHttpRequest";
-  return bridgeFetch(url, { headers: h, timeoutMs: 10000 })
+  var bounded = Math.max(500, Math.min(REQUEST_TIMEOUT_MS, Number(timeoutMs) || REQUEST_TIMEOUT_MS));
+  return bridgeFetch(url, { headers: h, timeoutMs: bounded })
     .then(function (r) {
-      if (r && Number(r.status) >= 400) return "";
+      var status = Number(r && r.status || 0);
+      if (status >= 400) {
+        throw classifyFetchError(status, "HTTP " + status + " from " + url);
+      }
       return responseText(r);
-    })
-    .catch(function () { return ""; });
+    }, function (err) {
+      var msg = String((err && err.message) || err || "Network request failed");
+      var code = err && err.code ? String(err.code) : undefined;
+      throw classifyFetchError(err && err.status, msg, code);
+    });
+}
+function _get(url, ref, xhr, timeoutMs) {
+  return _getStrict(url, ref, xhr, timeoutMs).catch(function () { return ""; });
 }
 function _json(url, ref) {
   return _get(url, ref).then(function (b) {
     try { return JSON.parse(b || "null"); } catch (e) { return null; }
   });
 }
+function _ajaxStrict(path, timeoutMs) {
+  return _getStrict(SITE + path, SITE + "/", true, timeoutMs).then(function (b) {
+    try {
+      return JSON.parse(b || "null");
+    } catch (e) {
+      throw classifyFetchError(0, "Invalid JSON from AniKoto API", "ProviderUnavailable");
+    }
+  });
+}
 function _ajax(path) {
-  return _get(SITE + path, SITE + "/", true).then(function (b) {
-    try { return JSON.parse(b || "null"); } catch (e) { return null; }
-  }).catch(function () { return null; });
+  return _ajaxStrict(path).catch(function () { return null; });
 }
 
 // ---- MegaPlay/VidWish AES-256-CBC `enc` (pure JS; player defaults) --------
@@ -215,9 +266,15 @@ function _yearOf(html) {
   var m = String(html || "").match(/(19|20)\d{2}/);
   return m ? Number(m[0]) : null;
 }
-async function scrapeSearch(query) {
+async function scrapeSearch(query, timeoutMs) {
   var url = SITE + "/filter?keyword=" + encodeURIComponent(query) + "&page=1";
-  var html = await _get(url, SITE + "/");
+  var html;
+  try {
+    html = await _getStrict(url, SITE + "/", false, timeoutMs);
+  } catch (e) {
+    if (e && Number(e.status) === 404 && e.code === "NotFound") return [];
+    throw e;
+  }
   var out = [], seen = {};
   var chunks = String(html || "").split('<div class="item');
   for (var i = 1; i < chunks.length; i++) {
@@ -247,18 +304,30 @@ async function searchAnime(query) {
   var q = typeof query === "string" ? query : String((query && query.title) || "");
   q = q.trim();
   if (!q) return [];
-  var cards = await scrapeSearch(q);
+  var cards = await scrapeSearch(q, REQUEST_TIMEOUT_MS);
   return cards.map(toMatch);
 }
 async function resolveAnime(metadata) {
   if (!metadata) return null;
   var hints = [metadata.title].concat(metadata.title_hints || []).filter(Boolean);
   var tried = {};
+  var deadline = Date.now() + RESOLVE_BUDGET_MS;
+  var lastTransientError = null;
   for (var h = 0; h < hints.length && h < 2; h++) {
     var hint = String(hints[h]).trim();
     if (!hint || tried[hint.toLowerCase()]) continue;
     tried[hint.toLowerCase()] = true;
-    var cards = await scrapeSearch(hint);
+    var remaining = deadline - Date.now();
+    if (remaining < 500) {
+      throw lastTransientError || classifyFetchError(0, "AniKoto resolve budget exhausted", "NetworkTimeout");
+    }
+    var cards;
+    try {
+      cards = await scrapeSearch(hint, Math.min(REQUEST_TIMEOUT_MS, remaining));
+    } catch (e) {
+      lastTransientError = e;
+      continue;
+    }
     var picked = pickCandidate(cards, metadata);
     if (!picked) continue;
     var match = toMatch(picked);
@@ -271,6 +340,7 @@ async function resolveAnime(metadata) {
     }
     return match;
   }
+  if (lastTransientError) throw lastTransientError;
   return null;
 }
 
@@ -291,13 +361,13 @@ function _epUrl(cat, serverIds, sub, dub, num, token) {
 }
 async function fetchDetail(slug) {
   if (detailCache[slug]) return detailCache[slug];
-  var html = await _get(SITE + "/watch/" + encodeURIComponent(slug), SITE + "/");
+  var html = await _getStrict(SITE + "/watch/" + encodeURIComponent(slug), SITE + "/");
   var animeId = (html.match(/data-id="(\d+)"/) || [])[1];
   var title = htmlText((html.match(/<h1[^>]*class="[^"]*d-title[^"]*"[^>]*>([^<]+)<\/h1>/) || [])[1] || "").trim()
     || _cleanTitle((html.match(/og:title"\s+content="([^"]+)"/) || [])[1]) || slug;
   var detail = { slug: slug, animeId: animeId || null, title: title, year: _yearOf(html), episodes: [] };
   if (animeId) {
-    var j = await _ajax("/ajax/episode/list/" + animeId);
+    var j = await _ajaxStrict("/ajax/episode/list/" + animeId);
     var lhtml = (j && typeof j.result === "string") ? j.result : "";
     var re = /<a\b([^>]*\bdata-id="\d+"[^>]*)>/g, m;
     while ((m = re.exec(lhtml)) !== null) {
@@ -325,7 +395,7 @@ async function fetchDetail(slug) {
       });
     }
   }
-  detailCache[slug] = detail;
+  if (detail.episodes.length) detailCache[slug] = detail;
   return detail;
 }
 async function getEpisodes(anime) {
@@ -426,14 +496,14 @@ async function fetchServers(episode) {
   if (serverListCache[key]) return serverListCache[key];
   var parsed = parseEpisodeId(key);
   if (!parsed.serverIds) return [];
-  var j = await _ajax("/ajax/server/list?servers=" + encodeURIComponent(parsed.serverIds));
+  var j = await _ajaxStrict("/ajax/server/list?servers=" + encodeURIComponent(parsed.serverIds));
   var html = (j && typeof j.result === "string") ? j.result : "";
   var servers = _parseServers(html);
   servers.sort(function (a, b) {
     var r = _srvRank(a.name) - _srvRank(b.name);
     return r || String(a.type).localeCompare(String(b.type));
   });
-  serverListCache[key] = servers;
+  if (servers.length) serverListCache[key] = servers;
   return servers;
 }
 function audioOfServerType(type) {
@@ -525,7 +595,7 @@ async function extractPlayer(embed, cat, serverName, server) {
   if (!dataId) throw new Error("AniKoto: no embed id");
   var r = await bridgeFetch(_sourcesUrl(base, dataId, type), {
     headers: { "User-Agent": UA, Referer: embed, "X-Requested-With": "XMLHttpRequest" },
-    timeoutMs: 10000
+    timeoutMs: REQUEST_TIMEOUT_MS
   });
   var body = await responseText(r);
   var j;
