@@ -62,46 +62,85 @@ function providerOrder() {
 // Mirrors are tried in order; only a network/5xx/429 failure rotates host
 // (same policy as upstream). Responses are cached in-memory for 60s so a
 // resolve+episodes pair costs one request per path on a warm runtime.
-function fetchText(url) {
+var PER_MIRROR_TIMEOUT_MS = 4000;
+var API_GET_BUDGET_MS = 9000;
+
+function classifyHttpError(status, message, causeCode) {
+  var e = new Error(message);
+  var s = Number(status) || 0;
+  if (s) e.status = s;
+  if (causeCode) {
+    e.code = causeCode;
+  } else if (s === 408) {
+    e.code = "NetworkTimeout";
+  } else if (s === 429) {
+    e.code = "RateLimited";
+  } else if (s === 404) {
+    e.code = "NotFound";
+  } else if (!s && /timed?\s*out/i.test(String(message || ""))) {
+    e.code = "NetworkTimeout";
+  } else {
+    e.code = "ProviderUnavailable";
+  }
+  return e;
+}
+
+function fetchText(url, timeoutMs) {
   var doFetch = (typeof __still !== "undefined" && __still && __still.fetch) || globalThis.fetch;
-  return doFetch(url, { headers: API_HEADERS, timeoutMs: 8000 }).then(function (r) {
+  var bounded = Math.max(500, Math.min(PER_MIRROR_TIMEOUT_MS, Number(timeoutMs) || PER_MIRROR_TIMEOUT_MS));
+  return doFetch(url, { headers: API_HEADERS, timeoutMs: bounded }).then(function (r) {
     var status = Number(r && r.status || 0);
     if (status >= 400) {
-      var e = new Error("HTTP " + status + " from " + url);
-      e.status = status;
-      throw e;
+      throw classifyHttpError(status, "HTTP " + status + " from " + url);
     }
     if (typeof r.text === "function") return r.text();
     if (typeof r.body === "string") return Promise.resolve(r.body);
     return Promise.resolve("");
+  }, function (err) {
+    var msg = String((err && err.message) || err || "Network request failed");
+    var code = err && err.code ? String(err.code) : undefined;
+    throw classifyHttpError(err && err.status, msg, code);
   });
 }
 function retryable(e) {
   var s = Number(e && e.status) || 0;
   return !s || s === 403 || s === 404 || s === 408 || s === 429 || s >= 500;
 }
-function apiGet(path, noCache) {
+function apiGet(path, noCache, budgetMs) {
   var hit = !noCache && apiCache[path];
   if (hit && hit.expiresAt > Date.now()) return Promise.resolve(hit.value);
-  var idx = 0, lastError = null;
+  var deadline = Date.now() + (Number(budgetMs) > 0 ? Number(budgetMs) : API_GET_BUDGET_MS);
+  var idx = 0, lastError = null, sawNonNotFound = false;
   function next() {
     if (idx >= API_HOSTS.length) {
-      return Promise.reject(lastError || new Error("All Miruro API mirrors failed for " + path));
+      if (!sawNonNotFound && lastError && Number(lastError.status) === 404) {
+        return Promise.reject(lastError);
+      }
+      return Promise.reject(lastError || classifyHttpError(0, "All Miruro API mirrors failed for " + path));
+    }
+    var remaining = deadline - Date.now();
+    if (remaining < 500) {
+      return Promise.reject(lastError || classifyHttpError(0, "Miruro API mirror budget exhausted for " + path, "NetworkTimeout"));
     }
     var host = API_HOSTS[idx++];
-    return fetchText(host + "/" + path).then(function (body) {
+    return fetchText(host + "/" + path, Math.min(PER_MIRROR_TIMEOUT_MS, remaining)).then(function (body) {
       var json;
       try { json = JSON.parse(body || "null"); }
-      catch (e) { throw new Error("Invalid JSON from Miruro API"); }
-      if (!json || typeof json !== "object") throw new Error("Empty Miruro API response");
-      if (json.success === false) throw new Error(String(json.message || json.error || "API failure"));
+      catch (e) { throw classifyHttpError(0, "Invalid JSON from Miruro API", "ProviderUnavailable"); }
+      if (!json || typeof json !== "object") throw classifyHttpError(0, "Empty Miruro API response", "ProviderUnavailable");
+      if (json.success === false) {
+        throw classifyHttpError(0, String(json.message || json.error || "API failure"), "ProviderUnavailable");
+      }
       var value = json.results && typeof json.results === "object" && !Array.isArray(json.results)
         ? json.results : json;
       apiCache[path] = { value: value, expiresAt: Date.now() + 60000 };
       return value;
     }).catch(function (e) {
+      var status = Number(e && e.status) || 0;
+      if (status !== 404) sawNonNotFound = true;
       lastError = e;
       if (idx < API_HOSTS.length && retryable(e)) return next();
+      if (!sawNonNotFound && status === 404) throw e;
       throw e;
     });
   }
@@ -198,7 +237,10 @@ async function resolveAnime(metadata) {
       if (!m.title) m.title = String(metadata.title || "");
       return m;
     } catch (e) {
-      return null; // honest not-found; never guess another entry
+      if (e && Number(e.status) === 404 && e.code === "NotFound") {
+        return null; // verified absence across all mirrors
+      }
+      throw e; // transient error: let host retry instead of negative-caching null
     }
   }
   // No AniList id: title search with normalized exact-title matching.
