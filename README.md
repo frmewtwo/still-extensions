@@ -47,7 +47,8 @@ scripts/
   generate-index.mjs       writes index.json + SHA-256 checksums
   validate.mjs             manifest/contract/syntax validation (CI gate)
   live-check.mjs           live provider check through a STILL-shaped bridge
-tests/                     fixture tests (mock __still bridge)
+tests/                     fixture + deterministic optimization tests (mock __still bridge)
+  benchmarks/              frozen v1.0.2 baseline + deterministic before/after benchmark
 .github/workflows/validate.yml
 ```
 
@@ -58,9 +59,27 @@ No dependencies. Requires Node ≥ 20.
 ```sh
 node scripts/generate-index.mjs   # regenerate index.json after editing a provider
 node scripts/validate.mjs         # manifest + syntax + contract checks
-node --test tests/miruro.test.mjs tests/anikoto.test.mjs
+npm test                          # fixture + deterministic Miruro optimization tests
+npm run bench:miruro              # deterministic v1.0.2 vs current Miruro benchmark
 node scripts/live-check.mjs miruro "Naruto" 20 1 sub
 ```
+
+### Test Miruro 1.0.3 in STILL (branch build)
+
+1. Run `npm run generate && npm run validate && npm test && npm run bench:miruro`
+   locally and confirm Miruro `1.0.3`, checksum
+   `8e992a9c0da50681f5e3ca25934d23342c98edada2664c31ae48277c842319bf`.
+2. Since this work is on `perf/miruro-resolution-optimization` (not merged to
+   `main`), add the branch repository index in STILL:
+   `https://raw.githubusercontent.com/frmewtwo/still-extensions/perf/miruro-resolution-optimization/index.json`
+   (or install a locally built repo copy). Refresh, confirm Miruro `1.0.3`,
+   explicitly trust/install or update it (entries are unsigned).
+3. Search “Naruto” → open AniList id 20 → episode 1; verify Sub and Dub each
+   play native HLS, switch servers/quality, confirm external subtitles appear.
+   Toggle network offline/slow to exercise fallback and confirm playback still
+   resolves without waiting on a dead mirror.
+4. Optional bridge check from a reachable network:
+   `node scripts/live-check.mjs miruro "Naruto" 20 1 sub` and `... 1 dub`.
 
 Provider rules enforced by the validator: unique ids, semver, SDK 1.0.0,
 relative entry points, minimal `network_permissions.domains`, declared

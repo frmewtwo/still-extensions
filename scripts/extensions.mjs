@@ -18,7 +18,7 @@ export const SHIPPED = [
     name: "Miruro",
     description: "Anime via Miruro JSON API mirrors (AniList-id exact matching, multiple servers, sub/dub, external subtitles).",
     author: "frmewtwo (adapted from mewtwo-repo, MIT)",
-    version: "1.0.2",
+    version: "1.0.3",
     sdk_version: "1.0.0",
     entry_point: "providers/miruro.js",
     icon: null,

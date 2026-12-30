@@ -19,7 +19,7 @@ jobs:
       - name: Validate manifest + provider contracts
         run: node scripts/validate.mjs
       - name: Fixture tests
-        run: node --test tests/miruro.test.mjs tests/anikoto.test.mjs
+        run: node --test tests/miruro.test.mjs tests/miruro.optimization.test.mjs tests/anikoto.test.mjs
       # Live provider checks are intentionally NOT in CI: upstreams are
       # third-party sites with bot/geo sensitivity. Run manually:
       #   node scripts/live-check.mjs miruro "Naruto" 20 1 sub

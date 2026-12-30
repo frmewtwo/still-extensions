@@ -7,7 +7,8 @@
   "scripts": {
     "generate": "node scripts/generate-index.mjs",
     "validate": "node scripts/validate.mjs",
-    "test": "node --test tests/miruro.test.mjs tests/anikoto.test.mjs"
+    "test": "node --test tests/miruro.test.mjs tests/miruro.optimization.test.mjs tests/anikoto.test.mjs",
+    "bench:miruro": "node tests/benchmarks/miruro.bench.mjs"
   },
   "engines": { "node": ">=20" }
 }
