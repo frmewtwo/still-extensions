@@ -26,9 +26,9 @@ function fixtureFetch(url, opts) {
   calls.push(u);
   const json = (o) => JSON.stringify(o);
   const routes = [
-    ["anikototv.to/filter?keyword=Frieren", `<div class="item"><a href="/watch/frieren"><div class="name d-title">Frieren: Beyond Journey's End</div></a></div><div class="item"><a href="/watch/frieren-season-2"><div class="name d-title">Frieren: Beyond Journey's End Season 2</div></a></div>`],
-    ["anikototv.to/watch/frieren", `<h1 class="title d-title">Frieren: Beyond Journey's End</h1><div data-id="42"></div><meta property="og:image" content="https://img.example/f.jpg"><span>2023</span>`],
-    ['anikototv.to/ajax/episode/list/42', json({ ok: true, result: '<a data-id="501" data-ids="srv-sub-dub" data-num="1" data-sub="1" data-dub="1" data-mal="52991" data-slug="1" data-timestamp="1700000000" title="Episode 1">Episode 1</a><a data-id="502" data-ids="srv-sub-only" data-num="2" data-sub="1" data-dub="0" title="Episode 2">Episode 2</a>' })],
+    ["anikototv.bz/filter?keyword=Frieren", `<div class="item"><a href="/watch/frieren"><div class="name d-title">Frieren: Beyond Journey's End</div></a></div><div class="item"><a href="/watch/frieren-season-2"><div class="name d-title">Frieren: Beyond Journey's End Season 2</div></a></div>`],
+    ["anikototv.bz/watch/frieren", `<h1 class="title d-title">Frieren: Beyond Journey's End</h1><div data-id="42"></div><meta property="og:image" content="https://img.example/f.jpg"><span>2023</span>`],
+    ['anikototv.bz/ajax/episode/list/42', json({ ok: true, result: '<a data-id="501" data-ids="srv-sub-dub" data-num="1" data-sub="1" data-dub="1" data-mal="52991" data-slug="1" data-timestamp="1700000000" title="Episode 1">Episode 1</a><a data-id="502" data-ids="srv-sub-only" data-num="2" data-sub="1" data-dub="0" title="Episode 2">Episode 2</a>' })],
     ["ajax/server/list?servers=srv-sub-dub", json({ ok: true, result: '<div data-type="sub"><li data-link-id="100">VidPlay</li></div><div data-type="dub"><li data-link-id="101">VidPlay</li></div><div data-type="sub"><li data-link-id="102">HD</li></div>' })],
     ["ajax/server/list?servers=srv-sub-only", json({ ok: true, result: '<div data-type="sub"><li data-link-id="100">VidPlay</li></div>' })],
     ["ajax/server?get=100", json({ ok: true, result: { url: "https://vidtube.site/stream/mal/52991/1/sub" } })],
@@ -214,3 +214,34 @@ test("resolveAnime propagates transient errors and does not poison detailCache o
     globalThis.__still.fetch = prevFetch;
   }
 });
+
+test("resolveAnime decodes numeric HTML entities (&#039;, &#x27;) and uses anikototv.bz", async () => {
+  const prevFetch = globalThis.__still.fetch;
+  const seenUrls = [];
+  try {
+    globalThis.__still.fetch = async (url) => {
+      seenUrls.push(String(url));
+      return {
+        ok: true, status: 200, url,
+        headers: { get: () => null, raw: () => ({}) },
+        text: async () =>
+          '<div class="item"><a href="https://anikototv.bz/watch/frieren-c6fbj/ep-1">' +
+          '<div class="name d-title">Frieren: Beyond Journey&#039;s End</div></a></div>',
+        json: async () => ({})
+      };
+    };
+    const match = await anikoto.resolveAnime({
+      anilist_id: 154587,
+      title: "Frieren: Beyond Journey's End",
+      title_hints: [],
+      season: 1
+    });
+    assert.ok(match);
+    assert.equal(match.provider_anime_id, "frieren-c6fbj");
+    assert.equal(match.title, "Frieren: Beyond Journey's End");
+    assert.ok(seenUrls[0].startsWith("https://anikototv.bz/"));
+  } finally {
+    globalThis.__still.fetch = prevFetch;
+  }
+});
+

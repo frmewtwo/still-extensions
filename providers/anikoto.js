@@ -27,7 +27,7 @@
 
 var PROVIDER_ID = "still.anikoto";
 var PROVIDER_NAME = "AniKoto";
-var SITE = "https://anikototv.to";
+var SITE = "https://anikototv.bz";
 var API = "https://anikotoapi.site";
 var MAPPER = "https://mapper.nekostream.site/api/mal/";
 var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
@@ -44,7 +44,16 @@ function htmlText(s) {
     .replace(/<[^>]*>/g, " ")
     .replace(/&amp;/g, "&").replace(/&quot;/g, '"')
     .replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
-    .replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
+    .replace(/&nbsp;/g, " ")
+    .replace(/&#(\d+);/g, function (_, n) {
+      var code = parseInt(n, 10);
+      return (code > 0 && code <= 0x10ffff) ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, function (_, h) {
+      var code = parseInt(h, 16);
+      return (code > 0 && code <= 0x10ffff) ? String.fromCodePoint(code) : "";
+    })
+    .replace(/\s+/g, " ").trim();
 }
 
 // ---- HTTP via STILL native bridge -----------------------------------------

@@ -104,9 +104,9 @@
       "schema_version": 1,
       "id": "still.anikoto",
       "name": "AniKoto",
-      "description": "Anime via AniKoto (anikototv.to) catalogue: sub/dub server lists resolved to native HLS with external subtitles. AniList identity is title/season matched (site exposes no AniList id).",
+      "description": "Anime via AniKoto (anikototv.bz) catalogue: sub/dub server lists resolved to native HLS with external subtitles. AniList identity is title/season matched (site exposes no AniList id).",
       "author": "frmewtwo (adapted from mewtwo-repo providers/anikoto.js, MIT)",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "sdk_version": "1.0.0",
       "entry_point": "providers/anikoto.js",
       "icon": null,
@@ -140,7 +140,7 @@
       "publisher_id": "still.official",
       "settings": [],
       "nsfw": false,
-      "sha256": "cd8df958b6ed8e4a479faffc143a74de26af44b8195307c6752339e4d55b11c6",
+      "sha256": "8a9409aa31a21c7de49fc3eeafeaedf536f213c76e7ff19b5f0b27b5151f0b8e",
       "signature": null
     }
   ]
